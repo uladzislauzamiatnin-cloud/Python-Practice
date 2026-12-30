@@ -1,3 +1,4 @@
+import os
 import json
 import psycopg2
 import xml.etree.ElementTree as ET
@@ -28,28 +29,31 @@ class DatabaseManager:
             cur.execute(sql)
         self.conn.commit()
 
-    def insert_rooms(self, rooms):
-        data = [(r["id"], r["name"]) for r in rooms]
-        with self.conn.cursor() as cur:
-            cur.executemany(
-                "INSERT INTO rooms (id, name) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING;",
-                data,
-            )
-        self.conn.commit()
-
-    def insert_students(self, students):
-        data = [
+    def load_data(self, rooms, students):
+        rooms_data = [(r["id"], r["name"]) for r in rooms]
+        students_data = [
             (s["id"], s["name"], s["birthday"], s["room"], s["sex"])
             for s in students
         ]
         with self.conn.cursor() as cur:
             cur.executemany(
                 """
+                INSERT INTO rooms (id, name) VALUES (%s, %s)
+                ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name;
+                """,
+                rooms_data,
+            )
+            cur.executemany(
+                """
                 INSERT INTO students (id, name, birthday, room_id, sex)
                 VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (id) DO NOTHING;
+                ON CONFLICT (id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    birthday = EXCLUDED.birthday,
+                    room_id = EXCLUDED.room_id,
+                    sex = EXCLUDED.sex;
                 """,
-                data,
+                students_data,
             )
         self.conn.commit()
 
@@ -72,7 +76,7 @@ class DatabaseManager:
                 FROM rooms r
                 JOIN students s ON r.id = s.room_id
                 GROUP BY r.id, r.name
-                ORDER BY avg_age ASC
+                ORDER BY AVG(EXTRACT(YEAR FROM AGE (CURRENT_DATE, s.birthday))) ASC, r.id ASC
                 LIMIT 5;
             """),
             "largest_age_diff_rooms": self._fetch_query("""
@@ -80,7 +84,7 @@ class DatabaseManager:
                 FROM rooms r
                 JOIN students s ON r.id = s.room_id
                 GROUP BY r.id, r.name
-                ORDER BY age_diff_days DESC
+                ORDER BY age_diff_days DESC, r.id ASC
                 LIMIT 5;
             """),
             "mixed_sex_rooms": self._fetch_query("""
@@ -149,17 +153,16 @@ def main():
         students = json.load(f)
     
     db_config = {
-        "host": "localhost",
-        "port": 5432,
-        "dbname": "pagila",
-        "user": "postgres",
-        "password": "1212",
+        "host": os.getenv("DB_HOST", "localhost"),
+        "port": int(os.getenv("DB_PORT", "5432")),
+        "dbname": os.getenv("DB_NAME", "pagila"),
+        "user": os.getenv("DB_USER", "postgres"),
+        "password": os.getenv("DB_PASSWORD", ""),
     }
 
     with DatabaseManager(db_config) as db:
         db.init_schema("table.sql")
-        db.insert_rooms(rooms)
-        db.insert_students(students)
+        db.load_data(rooms, students)
         results = db.get_all_analytics()
 
     exporter = get_exporter(args.format)
